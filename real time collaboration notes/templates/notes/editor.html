@@ -1,0 +1,90 @@
+<h1>Encrypted Note Editor</h1>
+
+<div id="presence"></div>
+<textarea id="editor" style="width:100%;height:300px;" {% if not can_write %}disabled{% endif %}></textarea>
+
+<script>
+  const NOTE_ID = "{{ note.id }}";
+  const CAN_WRITE = {{ can_write|yesno:"true,false" }};
+  const ENC_TITLE_HEX = "{{ enc_title_hex }}";
+  const ENC_CONTENT_HEX = "{{ enc_content_hex }}";
+
+  // ---- DEMO crypto placeholders ----
+  // You MUST implement WebCrypto AES-GCM + key derivation in-browser.
+  // For now: treat ciphertext as opaque and pretend decrypt/encrypt.
+  function fakeDecrypt(hex) {
+    return "[DECRYPTED locally] " + hex.slice(0, 24) + "...";
+  }
+  function fakeEncrypt(plaintext) {
+    // return "ciphertext" hex placeholder
+    const enc = new TextEncoder().encode(plaintext);
+    return Array.from(enc).map(b => b.toString(16).padStart(2,'0')).join('');
+  }
+
+  // show initial "decrypted" content
+  const editor = document.getElementById("editor");
+  editor.value = fakeDecrypt(ENC_CONTENT_HEX);
+
+  // ---- WebSocket ----
+  const ws = new WebSocket(`ws://${window.location.host}/ws/notes/${NOTE_ID}/`);
+
+  let lastSeq = 0;
+
+  ws.onopen = () => {
+    // sync any missed deltas
+    ws.send(JSON.stringify({type:"sync", after_seq:lastSeq}));
+  };
+
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+
+    if (msg.type === "delta") {
+      lastSeq = Math.max(lastSeq, msg.seq);
+      // Apply encrypted delta locally (decrypt + merge)
+      // Here we just append a marker for demo
+      editor.value += `\n[delta from ${msg.sender_id} seq=${msg.seq}]`;
+    }
+
+    if (msg.type === "typing") {
+      document.getElementById("presence").innerText =
+        msg.is_typing ? `User ${msg.user_id} is typing...` : "";
+    }
+
+    if (msg.type === "presence") {
+      // join/leave indicators
+      console.log("presence", msg);
+    }
+
+    if (msg.type === "sync_result") {
+      (msg.deltas || []).forEach(d => {
+        lastSeq = Math.max(lastSeq, d.seq);
+        editor.value += `\n[sync delta seq=${d.seq}]`;
+      });
+    }
+  };
+
+  // typing presence (ephemeral)
+  let typingTimer = null;
+  editor.addEventListener("input", () => {
+    ws.send(JSON.stringify({type:"typing", is_typing:true}));
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+      ws.send(JSON.stringify({type:"typing", is_typing:false}));
+    }, 700);
+  });
+
+  // send encrypted deltas
+  editor.addEventListener("input", () => {
+    if (!CAN_WRITE) return;
+    const plaintext = editor.value;
+
+    // In real build: compute a delta (OT/CRDT-lite) then encrypt that delta
+    const payload_hex = fakeEncrypt(plaintext); // placeholder
+
+    ws.send(JSON.stringify({
+      type: "delta",
+      client_msg_id: crypto.randomUUID(),
+      payload_hex: payload_hex
+    }));
+  });
+</script>
